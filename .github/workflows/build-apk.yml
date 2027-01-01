@@ -1,0 +1,962 @@
+name: Build Shelter APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK API 36
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager | head -n 1)
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || \
+            "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Generate Android Project Files
+        run: |
+          mkdir -p app/src/main/java/id/shelterui/workprofile
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
+          cat << 'EOF_FILE' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ShelterWorkProfile"
+          include(":app")
+          EOF_FILE
+
+          cat << 'EOF_FILE' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          EOF_FILE
+
+          cat << 'EOF_FILE' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "id.shelterui.workprofile"
+              compileSdk = 36
+
+              defaultConfig {
+                  applicationId = "id.shelterui.workprofile"
+                  minSdk = 28      // Android 9 (Pie)
+                  targetSdk = 36   // Android 16 (stabil, kompatibel penuh sampai Android 17)
+                  versionCode = 1
+                  versionName = "1.0.0"
+
+                  testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+                  vectorDrawables {
+                      useSupportLibrary = true
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation(platform("androidx.compose.bom:2024.12.01"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.ui:ui-tooling-preview")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+          }
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/proguard-rules.pro
+          # Keep DeviceAdminReceiver for Work Profile provisioning
+          -keep public class id.shelterui.workprofile.ShelterAdminReceiver extends android.app.admin.DeviceAdminReceiver
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <!-- Dibutuhkan Android 11+ (API 30-37) untuk melihat daftar aplikasi terinstal -->
+              <uses-permission
+                  android:name="android.permission.QUERY_ALL_PACKAGES"
+                  tools:ignore="QueryAllPackagesPermission" />
+
+              <!-- Dibutuhkan untuk notifikasi status Work Profile di Android 13+ (API 33-37) -->
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <!-- Dibutuhkan jika ingin menghapus/memasang aplikasi lintas profil -->
+              <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+              <uses-feature
+                  android:name="android.software.managed_users"
+                  android:required="false" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="@string/app_name"
+                  android:roundIcon="@android:drawable/sym_def_app_icon"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.ShelterWorkProfile">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@style/Theme.ShelterWorkProfile">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <!-- Receiver utama untuk mengelola Work Profile (Profile Owner) -->
+                  <receiver
+                      android:name=".ShelterAdminReceiver"
+                      android:description="@string/device_admin_description"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_DEVICE_ADMIN">
+                      <meta-data
+                          android:name="android.app.device_admin"
+                          android:resource="@xml/device_admin_receiver" />
+                      <intent-filter>
+                          <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                          <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+                          <action android:name="android.app.action.MANAGED_PROFILE_PROVISIONED" />
+                      </intent-filter>
+                  </receiver>
+
+              </application>
+          </manifest>
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/res/xml/device_admin_receiver.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-policies>
+                  <force-lock />
+                  <wipe-data />
+              </uses-policies>
+          </device-admin>
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Shelter UI</string>
+              <string name="device_admin_description">Mengelola Work Profile (isolasi aplikasi, freeze/unfreeze, dan kloning paket).</string>
+          </resources>
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/res/values/themes.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.ShelterWorkProfile" parent="android:Theme.Material.Light.NoActionBar" />
+          </resources>
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/java/id/shelterui/workprofile/ShelterAdminReceiver.kt
+          package id.shelterui.workprofile
+
+          import android.app.admin.DeviceAdminReceiver
+          import android.app.admin.DevicePolicyManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Build
+          import android.util.Log
+
+          /**
+           * DeviceAdminReceiver untuk menginisialisasi dan mengelola Android Work Profile
+           * (mendukung Android 9 / API 28 hingga Android 17 / API 37).
+           */
+          class ShelterAdminReceiver : DeviceAdminReceiver() {
+
+              override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
+                  val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                  val admin = getComponentName(context)
+
+                  try {
+                      dpm.setProfileName(admin, "Shelter Work Profile")
+                      dpm.setProfileEnabled(admin)
+
+                      // Default isolasi kontak lintas profil (tersedia sejak API 21+)
+                      dpm.setCrossProfileContactsSearchDisabled(admin, true)
+
+                      // Buka kembali aplikasi di dalam Work Profile setelah provisioning selesai
+                      val launchIntent = Intent(context, MainActivity::class.java).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                      }
+                      context.startActivity(launchIntent)
+                  } catch (e: Exception) {
+                      Log.e(TAG, "Gagal menyelesaikan provisioning Work Profile", e)
+                  }
+              }
+
+              override fun onEnabled(context: Context, intent: Intent) {
+                  super.onEnabled(context, intent)
+                  Log.i(TAG, "ShelterAdminReceiver aktif (API ${Build.VERSION.SDK_INT})")
+              }
+
+              companion object {
+                  private const val TAG = "ShelterAdminReceiver"
+
+                  fun getComponentName(context: Context): ComponentName {
+                      return ComponentName(context.applicationContext, ShelterAdminReceiver::class.java)
+                  }
+              }
+          }
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/java/id/shelterui/workprofile/WorkProfileManager.kt
+          package id.shelterui.workprofile
+
+          import android.app.admin.DevicePolicyManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ApplicationInfo
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.Settings
+
+          data class AppEntry(
+              val name: String,
+              val packageName: String,
+              val versionName: String,
+              val isSystemApp: Boolean,
+              val isHidden: Boolean
+          )
+
+          /**
+           * Helper pembungkus DevicePolicyManager yang aman untuk Android 9 (API 28)
+           * sampai Android 17 (API 37).
+           */
+          object WorkProfileManager {
+
+              private fun dpm(context: Context): DevicePolicyManager =
+                  context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+
+              fun isProfileOwner(context: Context): Boolean {
+                  return dpm(context).isProfileOwnerApp(context.packageName)
+              }
+
+              fun isWorkProfileSupported(context: Context): Boolean {
+                  return context.packageManager.hasSystemFeature(PackageManager.FEATURE_MANAGED_USERS)
+              }
+
+              /**
+               * Membuat Intent resmi Android untuk provisioning Work Profile.
+               */
+              fun createProvisionProfileIntent(context: Context): Intent {
+                  val admin = ShelterAdminReceiver.getComponentName(context)
+                  return Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
+                      putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME, admin)
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                          @Suppress("DEPRECATION")
+                          putExtra(DevicePolicyManager.EXTRA_PROVISIONING_SKIP_ENCRYPTION, false)
+                      }
+                  }
+              }
+
+              /**
+               * Mengambil daftar aplikasi yang terinstal di profil saat ini.
+               * Pada Profile Owner, juga menyertakan aplikasi yang sedang dibekukan (hidden).
+               */
+              fun getInstalledApps(context: Context, includeSystem: Boolean = false): List<AppEntry> {
+                  val pm = context.packageManager
+                  val isOwner = isProfileOwner(context)
+                  val flags = if (isOwner) {
+                      PackageManager.GET_META_DATA or PackageManager.MATCH_UNINSTALLED_PACKAGES
+                  } else {
+                      PackageManager.GET_META_DATA
+                  }
+
+                  val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(flags.toLong()))
+                  } else {
+                      @Suppress("DEPRECATION")
+                      pm.getInstalledApplications(flags)
+                  }
+
+                  val manager = dpm(context)
+                  val admin = ShelterAdminReceiver.getComponentName(context)
+
+                  return apps
+                      .filter { info ->
+                          val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                          val isSelf = info.packageName == context.packageName
+                          !isSelf && (includeSystem || !isSystem)
+                      }
+                      .map { info ->
+                          val label = pm.getApplicationLabel(info)?.toString().orEmpty().ifBlank { info.packageName }
+                          val version = try {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                  pm.getPackageInfo(info.packageName, PackageManager.PackageInfoFlags.of(0)).versionName ?: "-"
+                              } else {
+                                  @Suppress("DEPRECATION")
+                                  pm.getPackageInfo(info.packageName, 0).versionName ?: "-"
+                              }
+                          } catch (_: Exception) {
+                              "-"
+                          }
+                          val hidden = if (isOwner) {
+                              try {
+                                  manager.isApplicationHidden(admin, info.packageName)
+                              } catch (_: Exception) {
+                                  false
+                              }
+                          } else {
+                              false
+                          }
+                          AppEntry(
+                              name = label,
+                              packageName = info.packageName,
+                              versionName = version,
+                              isSystemApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+                              isHidden = hidden
+                          )
+                      }
+                      .sortedBy { it.name.lowercase() }
+              }
+
+              /**
+               * Freeze (hide) atau Unfreeze (unhide) aplikasi di dalam Work Profile.
+               * Hanya berfungsi jika aplikasi berjalan sebagai Profile Owner di Work Profile.
+               */
+              fun setAppFrozen(context: Context, packageName: String, freeze: Boolean): Boolean {
+                  if (!isProfileOwner(context)) return false
+                  return try {
+                      dpm(context).setApplicationHidden(
+                          ShelterAdminReceiver.getComponentName(context),
+                          packageName,
+                          freeze
+                      )
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              /**
+               * Kloning aplikasi sistem/yang sudah ada ke dalam Work Profile (API 28+).
+               */
+              fun installExistingPackage(context: Context, packageName: String): Boolean {
+                  if (!isProfileOwner(context)) return false
+                  return try {
+                      dpm(context).installExistingPackage(
+                          ShelterAdminReceiver.getComponentName(context),
+                          packageName
+                      )
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              /**
+               * Blokir / izinkan pencarian kontak lintas profil.
+               */
+              fun setBlockCrossProfileContacts(context: Context, block: Boolean): Boolean {
+                  if (!isProfileOwner(context)) return false
+                  return try {
+                      dpm(context).setCrossProfileContactsSearchDisabled(
+                          ShelterAdminReceiver.getComponentName(context),
+                          block
+                      )
+                      true
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              fun isCrossProfileContactsBlocked(context: Context): Boolean {
+                  if (!isProfileOwner(context)) return false
+                  return try {
+                      dpm(context).getCrossProfileContactsSearchDisabled(
+                          ShelterAdminReceiver.getComponentName(context)
+                      )
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              fun launchApp(context: Context, packageName: String): Boolean {
+                  val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  return try {
+                      context.startActivity(intent)
+                      true
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              fun requestUninstall(context: Context, packageName: String) {
+                  val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")).apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  }
+                  context.startActivity(intent)
+              }
+
+              fun openWorkProfileSettings(context: Context) {
+                  val intent = Intent(Settings.ACTION_SYNC_SETTINGS).apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  }
+                  context.startActivity(intent)
+              }
+          }
+          EOF_FILE
+
+          cat << 'EOF_FILE' > app/src/main/java/id/shelterui/workprofile/MainActivity.kt
+          package id.shelterui.workprofile
+
+          import android.os.Build
+          import android.os.Bundle
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.alpha
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      val dark = isSystemInDarkTheme()
+                      val scheme = if (dark) {
+                          darkColorScheme(
+                              primary = Color(0xFF14B8A6),
+                              secondary = Color(0xFF3B82F6),
+                              background = Color(0xFF0B1120),
+                              surface = Color(0xFF111827)
+                          )
+                      } else {
+                          lightColorScheme(
+                              primary = Color(0xFF0D9488),
+                              secondary = Color(0xFF2563EB),
+                              background = Color(0xFFF1F5F9),
+                              surface = Color(0xFFFFFFFF)
+                          )
+                      }
+
+                      MaterialTheme(colorScheme = scheme) {
+                          Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                              ShelterAppScreen()
+                          }
+                      }
+                  }
+              }
+          }
+
+          @OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun ShelterAppScreen() {
+              val context = LocalContext.current
+              val isOwner = remember { WorkProfileManager.isProfileOwner(context) }
+              val supported = remember { WorkProfileManager.isWorkProfileSupported(context) }
+
+              var selectedTab by remember { mutableIntStateOf(0) } // 0: Aplikasi, 1: Pengaturan
+              var filterMode by remember { mutableStateOf("all") } // all | active | frozen
+              var searchQuery by remember { mutableStateOf("") }
+              var includeSystem by remember { mutableStateOf(false) }
+              var blockContacts by remember { mutableStateOf(WorkProfileManager.isCrossProfileContactsBlocked(context)) }
+              var apps by remember { mutableStateOf(WorkProfileManager.getInstalledApps(context, includeSystem)) }
+              var selectedApp by remember { mutableStateOf<AppEntry?>(null) }
+
+              fun refreshApps() {
+                  apps = WorkProfileManager.getInstalledApps(context, includeSystem)
+              }
+
+              val filteredApps = remember(apps, searchQuery, filterMode) {
+                  val q = searchQuery.trim().lowercase()
+                  apps.filter { app ->
+                      val matchQuery = q.isEmpty() ||
+                          app.name.lowercase().contains(q) ||
+                          app.packageName.lowercase().contains(q)
+                      val matchFilter = when (filterMode) {
+                          "active" -> !app.isHidden
+                          "frozen" -> app.isHidden
+                          else -> true
+                      }
+                      matchQuery && matchFilter
+                  }
+              }
+
+              Scaffold(
+                  topBar = {
+                      TopAppBar(
+                          title = {
+                              Column {
+                                  Text("Shelter UI", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                  Text(
+                                      text = if (isOwner) "Work Profile Aktif • Android ${Build.VERSION.RELEASE}"
+                                      else "Main Profile • Android ${Build.VERSION.RELEASE}",
+                                      fontSize = 11.sp,
+                                      color = MaterialTheme.colorScheme.onSurfaceVariant
+                                  )
+                              }
+                          },
+                          actions = {
+                              IconButton(onClick = { refreshApps() }) {
+                                  Icon(Icons.Default.Refresh, contentDescription = "Muat ulang")
+                              }
+                          }
+                      )
+                  },
+                  bottomBar = {
+                      NavigationBar {
+                          NavigationBarItem(
+                              selected = selectedTab == 0,
+                              onClick = { selectedTab = 0 },
+                              icon = { Icon(if (isOwner) Icons.Default.Work else Icons.Default.Smartphone, null) },
+                              label = { Text(if (isOwner) "Shelter" else "Main") }
+                          )
+                          NavigationBarItem(
+                              selected = selectedTab == 1,
+                              onClick = { selectedTab = 1 },
+                              icon = { Icon(Icons.Default.Settings, null) },
+                              label = { Text("Pengaturan") }
+                          )
+                      }
+                  }
+              ) { padding ->
+                  Column(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .padding(padding)
+                          .padding(horizontal = 14.dp)
+                  ) {
+                      if (!isOwner && selectedTab == 0) {
+                          Card(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .padding(vertical = 8.dp),
+                              shape = RoundedCornerShape(16.dp),
+                              colors = CardDefaults.cardColors(
+                                  containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                              )
+                          ) {
+                              Column(modifier = Modifier.padding(14.dp)) {
+                                  Text(
+                                      "Work Profile Belum Aktif di Aplikasi Ini",
+                                      fontWeight = FontWeight.Bold,
+                                      fontSize = 14.sp
+                                  )
+                                  Spacer(Modifier.height(4.dp))
+                                  Text(
+                                      text = if (supported)
+                                          "Tekan tombol di bawah untuk membuat Work Profile (User terisolasi) dan membuka versi Shelter di dalamnya."
+                                      else
+                                          "Perangkat ini tidak melaporkan fitur managed_users (Work Profile).",
+                                      fontSize = 12.sp
+                                  )
+                                  Spacer(Modifier.height(10.dp))
+                                  Button(
+                                      onClick = {
+                                          try {
+                                              context.startActivity(WorkProfileManager.createProvisionProfileIntent(context))
+                                          } catch (e: Exception) {
+                                              Toast.makeText(context, "Gagal memulai setup Work Profile: ${e.message}", Toast.LENGTH_LONG).show()
+                                          }
+                                      },
+                                      enabled = supported,
+                                      shape = RoundedCornerShape(12.dp)
+                                  ) {
+                                      Icon(Icons.Default.Work, contentDescription = null, modifier = Modifier.size(16.dp))
+                                      Spacer(Modifier.width(6.dp))
+                                      Text("Buat Work Profile", fontSize = 12.sp)
+                                  }
+                              }
+                          }
+                      }
+
+                      if (selectedTab == 0) {
+                          OutlinedTextField(
+                              value = searchQuery,
+                              onValueChange = { searchQuery = it },
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .padding(vertical = 6.dp),
+                              placeholder = { Text("Cari nama atau package...", fontSize = 13.sp) },
+                              leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                              singleLine = true,
+                              shape = RoundedCornerShape(14.dp)
+                          )
+
+                          if (isOwner) {
+                              Row(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .padding(vertical = 4.dp),
+                                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                              ) {
+                                  FilterChip(
+                                      selected = filterMode == "all",
+                                      onClick = { filterMode = "all" },
+                                      label = { Text("Semua (${apps.size})", fontSize = 11.sp) }
+                                  )
+                                  FilterChip(
+                                      selected = filterMode == "active",
+                                      onClick = { filterMode = "active" },
+                                      label = { Text("Aktif", fontSize = 11.sp) }
+                                  )
+                                  FilterChip(
+                                      selected = filterMode == "frozen",
+                                      onClick = { filterMode = "frozen" },
+                                      label = { Text("Frozen", fontSize = 11.sp) }
+                                  )
+                              }
+                          }
+
+                          LazyColumn(
+                              modifier = Modifier.fillMaxSize(),
+                              verticalArrangement = Arrangement.spacedBy(8.dp),
+                              contentPadding = PaddingValues(vertical = 8.dp)
+                          ) {
+                              items(filteredApps, key = { it.packageName }) { app ->
+                                  AppRowCard(
+                                      app = app,
+                                      isOwner = isOwner,
+                                      onClick = { selectedApp = app },
+                                      onToggleFreeze = {
+                                          val ok = WorkProfileManager.setAppFrozen(context, app.packageName, !app.isHidden)
+                                          if (ok) {
+                                              Toast.makeText(
+                                                  context,
+                                                  "${app.name} ${if (!app.isHidden) "dibekukan" else "dicairkan"}",
+                                                  Toast.LENGTH_SHORT
+                                              ).show()
+                                              refreshApps()
+                                          } else {
+                                              Toast.makeText(context, "Buka aplikasi dari Work Profile untuk Freeze/Unfreeze.", Toast.LENGTH_SHORT).show()
+                                          }
+                                      }
+                                  )
+                              }
+                          }
+                      } else {
+                          Spacer(Modifier.height(8.dp))
+                          Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                              Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                  Text("Pengaturan & Kebijakan", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth(),
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.SpaceBetween
+                                  ) {
+                                      Column(modifier = Modifier.weight(1f)) {
+                                          Text("Tampilkan Aplikasi Sistem", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                          Text("Sertakan paket sistem Android di daftar.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                      }
+                                      Switch(
+                                          checked = includeSystem,
+                                          onCheckedChange = {
+                                              includeSystem = it
+                                              refreshApps()
+                                          }
+                                      )
+                                  }
+
+                                  HorizontalDivider()
+
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth(),
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.SpaceBetween
+                                  ) {
+                                      Column(modifier = Modifier.weight(1f)) {
+                                          Text("Blokir Kontak Lintas Profil", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                          Text("Memerlukan status Profile Owner di Work Profile.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                      }
+                                      Switch(
+                                          checked = blockContacts,
+                                          enabled = isOwner,
+                                          onCheckedChange = {
+                                              if (WorkProfileManager.setBlockCrossProfileContacts(context, it)) {
+                                                  blockContacts = it
+                                              }
+                                          }
+                                      )
+                                  }
+
+                                  HorizontalDivider()
+
+                                  OutlinedButton(
+                                      onClick = { WorkProfileManager.openWorkProfileSettings(context) },
+                                      modifier = Modifier.fillMaxWidth(),
+                                      shape = RoundedCornerShape(12.dp)
+                                  ) {
+                                      Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                      Spacer(Modifier.width(8.dp))
+                                      Text("Buka Pengaturan Akun & Work Profile")
+                                  }
+                              }
+                          }
+
+                          Spacer(Modifier.height(12.dp))
+                          Text(
+                              text = "Kompatibilitas: Android 9 (API 28) – Android 17 (API 37). Saat ini berjalan pada API ${Build.VERSION.SDK_INT}.",
+                              fontSize = 11.sp,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              modifier = Modifier.padding(horizontal = 4.dp)
+                          )
+                      }
+                  }
+              }
+
+              selectedApp?.let { app ->
+                  AlertDialog(
+                      onDismissRequest = { selectedApp = null },
+                      title = { Text(app.name, fontWeight = FontWeight.Bold) },
+                      text = {
+                          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                              Text(app.packageName, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                              Text("Versi: ${app.versionName}", fontSize = 12.sp)
+                              if (isOwner) {
+                                  Text(
+                                      text = "Status: ${if (app.isHidden) "Dibekukan (Frozen)" else "Aktif"}",
+                                      fontSize = 12.sp,
+                                      fontWeight = FontWeight.SemiBold
+                                  )
+                              }
+                          }
+                      },
+                      confirmButton = {
+                          if (isOwner) {
+                              Button(onClick = {
+                                  WorkProfileManager.setAppFrozen(context, app.packageName, !app.isHidden)
+                                  refreshApps()
+                                  selectedApp = null
+                              }) {
+                                  Text(if (app.isHidden) "Cairkan" else "Bekukan")
+                              }
+                          } else {
+                              Button(onClick = {
+                                  WorkProfileManager.launchApp(context, app.packageName)
+                                  selectedApp = null
+                              }) {
+                                  Text("Buka")
+                              }
+                          }
+                      },
+                      dismissButton = {
+                          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                              if (isOwner && app.isHidden) {
+                                  TextButton(onClick = {
+                                      WorkProfileManager.setAppFrozen(context, app.packageName, false)
+                                      WorkProfileManager.launchApp(context, app.packageName)
+                                      refreshApps()
+                                      selectedApp = null
+                                  }) {
+                                      Text("Unfreeze & Buka")
+                                  }
+                              } else if (isOwner) {
+                                  TextButton(onClick = {
+                                      WorkProfileManager.requestUninstall(context, app.packageName)
+                                      selectedApp = null
+                                  }) {
+                                      Text("Hapus", color = MaterialTheme.colorScheme.error)
+                                  }
+                              }
+                              TextButton(onClick = { selectedApp = null }) {
+                                  Text("Tutup")
+                              }
+                          }
+                      }
+                  )
+              }
+          }
+
+          @Composable
+          fun AppRowCard(
+              app: AppEntry,
+              isOwner: Boolean,
+              onClick: () -> Unit,
+              onToggleFreeze: () -> Unit
+          ) {
+              Card(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable(onClick = onClick)
+                      .alpha(if (app.isHidden) 0.65f else 1f),
+                  shape = RoundedCornerShape(16.dp),
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+              ) {
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(12.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Box(modifier = Modifier.size(44.dp)) {
+                          Box(
+                              modifier = Modifier
+                                  .size(42.dp)
+                                  .clip(RoundedCornerShape(12.dp))
+                                  .background(
+                                      if (app.isHidden) Color(0xFF64748B)
+                                      else MaterialTheme.colorScheme.primary
+                                  ),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Text(
+                                  text = app.name.take(1).uppercase(),
+                                  color = Color.White,
+                                  fontWeight = FontWeight.Bold,
+                                  fontSize = 18.sp
+                              )
+                          }
+                          if (isOwner) {
+                              Box(
+                                  modifier = Modifier
+                                      .size(16.dp)
+                                      .align(Alignment.BottomEnd)
+                                      .clip(CircleShape)
+                                      .background(if (app.isHidden) Color(0xFF0284C7) else Color(0xFF2563EB)),
+                                  contentAlignment = Alignment.Center
+                              ) {
+                                  Icon(
+                                      imageVector = if (app.isHidden) Icons.Default.AcUnit else Icons.Default.Work,
+                                      contentDescription = null,
+                                      tint = Color.White,
+                                      modifier = Modifier.size(10.dp)
+                                  )
+                              }
+                          }
+                      }
+
+                      Spacer(Modifier.width(12.dp))
+
+                      Column(modifier = Modifier.weight(1f)) {
+                          Text(
+                              text = app.name,
+                              fontWeight = FontWeight.SemiBold,
+                              fontSize = 14.sp,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis
+                          )
+                          Text(
+                              text = app.packageName,
+                              fontFamily = FontFamily.Monospace,
+                              fontSize = 11.sp,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis
+                          )
+                      }
+
+                      if (isOwner) {
+                          IconButton(onClick = onToggleFreeze) {
+                              Icon(
+                                  imageVector = Icons.Default.AcUnit,
+                                  contentDescription = if (app.isHidden) "Cairkan" else "Bekukan",
+                                  tint = if (app.isHidden) Color(0xFF0284C7) else MaterialTheme.colorScheme.onSurfaceVariant
+                              )
+                          }
+                      } else {
+                          Icon(
+                              imageVector = Icons.Default.ChevronRight,
+                              contentDescription = null,
+                              tint = MaterialTheme.colorScheme.onSurfaceVariant
+                          )
+                      }
+                  }
+              }
+          }
+          EOF_FILE
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShelterUI-Android9-17-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
